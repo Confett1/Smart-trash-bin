@@ -37,4 +37,14 @@ module.exports = {
     database: process.env.DB_DATABASE,
     sslCa: process.env.DB_SSL_CA || null,
   },
+  esp32: {
+    // Optional explicit device address for the diagnostic check. When unset the
+    // source IP of the latest heartbeat is used instead.
+    url: (process.env.ESP32_URL || '').trim() || null,
+    // Optional explicit device address for rice dispensing. When unset the
+    // actuator uses the most recent online heartbeat.
+    binIp: (process.env.ESP32_BIN_IP || '').trim() || null,
+    // A heartbeat older than this is reported offline.
+    staleSeconds: parseInt(process.env.ESP32_STALE_SECONDS || '75', 10),
+  },
 };

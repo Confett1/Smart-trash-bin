@@ -6,7 +6,9 @@ const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 const config = require('../../config');
 
-const KIOSK_SESSION_TIMEOUT_MS = 5 * 60 * 1000;
+// A kiosk tablet polls its session every second; this window identifies it as
+// the currently linked session for the chute scanner.
+const ACTIVE_SESSION_WINDOW_MS = 15 * 1000;
 const SCHEMA_PATH = path.join(__dirname, '../../../db/sqlite-schema.sql');
 
 fs.mkdirSync(path.dirname(config.sqlitePath), { recursive: true });
@@ -102,16 +104,6 @@ function ensureSessionSync(sessionId) {
     };
   }
 
-  const expired = Date.now() - Date.parse(row.last_seen_at) > KIOSK_SESSION_TIMEOUT_MS;
-  if (expired) {
-    db.prepare(
-      `UPDATE kiosk_sessions
-          SET points_balance = 0, created_at = ?, updated_at = ?, last_seen_at = ?
-        WHERE session_id = ?`,
-    ).run(now, now, now, sessionId);
-    return { ...mapSession(row), points: 0, created_at: now, updated_at: now, last_seen_at: now };
-  }
-
   db.prepare(
     'UPDATE kiosk_sessions SET updated_at = ?, last_seen_at = ? WHERE session_id = ?',
   ).run(now, now, sessionId);
@@ -155,6 +147,64 @@ async function saveDeposit(record, sessionId = null) {
     record.created_at || nowIso(),
     record.created_at || nowIso(),
   );
+}
+
+/**
+ * Record a camera-accepted deposit and credit its points to the session in one
+ * sandbox transaction. A repeated event_id returns the original deposit without
+ * crediting points twice.
+ */
+async function recordAcceptedDeposit({
+  eventId,
+  type,
+  label,
+  points,
+  confidence = null,
+  sessionId,
+}) {
+  return withImmediateTransaction(() => {
+    ensureSessionSync(sessionId);
+
+    const insert = db
+      .prepare(
+        `INSERT INTO trash_deposits
+           (event_id, session_id, reported_type, confidence, points_awarded, status,
+            detected_at, created_at)
+         VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?)
+         ON CONFLICT (event_id) DO NOTHING`,
+      )
+      .run(eventId, sessionId, type, confidence, points, nowIso(), nowIso());
+
+    const duplicate = insert.changes === 0;
+    let deposit;
+
+    if (duplicate) {
+      deposit = mapDeposit(
+        db.prepare('SELECT * FROM trash_deposits WHERE event_id = ? LIMIT 1').get(eventId),
+      );
+    } else {
+      const timestamp = nowIso();
+      db.prepare(
+        `UPDATE kiosk_sessions
+            SET points_balance = points_balance + ?, updated_at = ?, last_seen_at = ?
+          WHERE session_id = ?`,
+      ).run(points, timestamp, timestamp, sessionId);
+      deposit = {
+        event_id: eventId,
+        type,
+        label: label || type,
+        points,
+        status: 'accepted',
+        created_at: timestamp,
+      };
+    }
+
+    const session = mapSession(
+      db.prepare('SELECT * FROM kiosk_sessions WHERE session_id = ?').get(sessionId),
+    );
+
+    return { duplicate, deposit, session };
+  });
 }
 
 async function getDeposit(eventId) {
@@ -276,6 +326,57 @@ async function getSession(sessionId) {
   return row ? mapSession(row) : null;
 }
 
+/**
+ * The session the chute scanner should credit: the most recently seen kiosk
+ * session inside the active window. Returns null when the tablet is idle.
+ */
+async function getActiveKioskSession() {
+  const threshold = new Date(Date.now() - ACTIVE_SESSION_WINDOW_MS).toISOString();
+  const row = db
+    .prepare(
+      `SELECT *
+         FROM kiosk_sessions
+        WHERE last_seen_at >= ?
+        ORDER BY last_seen_at DESC
+        LIMIT 1`,
+    )
+    .get(threshold);
+  return row ? mapSession(row) : null;
+}
+
+async function getLastDepositForSession(sessionId) {
+  return mapDeposit(
+    db
+      .prepare(
+        `SELECT *
+           FROM trash_deposits
+          WHERE session_id = ? AND status = 'accepted'
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1`,
+      )
+      .get(sessionId),
+  );
+}
+
+async function getSessionLedger(sessionId) {
+  return db
+    .prepare(
+      `SELECT reported_type AS type,
+              COUNT(*) AS quantity,
+              MAX(points_awarded) AS points
+         FROM trash_deposits
+        WHERE session_id = ? AND status = 'accepted'
+        GROUP BY reported_type
+        ORDER BY MIN(created_at) ASC`,
+    )
+    .all(sessionId)
+    .map((row) => ({
+      type: row.type,
+      quantity: Number(row.quantity),
+      points: Number(row.points),
+    }));
+}
+
 async function addSessionPoints(sessionId, points) {
   return withImmediateTransaction(() => {
     ensureSessionSync(sessionId);
@@ -344,7 +445,11 @@ async function dispenseRice({
       .get(requestId);
     if (existing) {
       if (existing.status === 'confirmed') {
-        return { ok: true, payload: dispensePayload(existing) };
+        return {
+          ok: true,
+          duplicate: true,
+          payload: dispensePayload(existing, existing.pack_size ?? packSize),
+        };
       }
       return {
         ok: false,
@@ -370,10 +475,7 @@ async function dispenseRice({
       .prepare('SELECT * FROM kiosk_sessions WHERE session_id = ?')
       .get(sessionId);
     const pointsRequired = pointsPerPack * quantity;
-    const expired = session
-      ? Date.now() - Date.parse(session.last_seen_at) > KIOSK_SESSION_TIMEOUT_MS
-      : true;
-    const availablePoints = expired ? 0 : session.points_balance;
+    const availablePoints = session ? session.points_balance : 0;
 
     if (availablePoints < pointsRequired) {
       return {
@@ -419,6 +521,7 @@ async function dispenseRice({
 
     return {
       ok: true,
+      duplicate: false,
       payload: {
         dispensed: true,
         quantity_dispensed: quantity,
@@ -468,6 +571,7 @@ async function resetRiceInventory() {
 module.exports = {
   depositExists,
   saveDeposit,
+  recordAcceptedDeposit,
   getDeposit,
   saveQr,
   getQrById,
@@ -475,6 +579,9 @@ module.exports = {
   scanQrToSession,
   ensureSession,
   getSession,
+  getActiveKioskSession,
+  getLastDepositForSession,
+  getSessionLedger,
   addSessionPoints,
   withdrawSessionPoints,
   deductSessionPoints,

@@ -1,16 +1,20 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrandMark } from '@/components/BrandMark';
 import { DepositTable } from '@/components/kiosk/DepositTable';
 import { KioskHeader, type HardwareStatus } from '@/components/kiosk/KioskHeader';
 import { KioskSidebar } from '@/components/kiosk/KioskSidebar';
-import { QrIntake } from '@/components/kiosk/QrIntake';
+import { PointsIntakeModal } from '@/components/kiosk/PointsIntakeModal';
 import { SessionReadout } from '@/components/kiosk/SessionReadout';
 import type { IntakeStatus } from '@/components/kiosk/types';
 import { Loader } from '@/components/Loader';
 import { ClaimModal } from '@/components/modals/ClaimModal';
-import { RedeemModal, type DispenseResult } from '@/components/modals/RedeemModal';
+import {
+  RedeemModal,
+  isActuatorFailure,
+  type DispenseResult,
+} from '@/components/modals/RedeemModal';
 import { ErrorModal } from '@/components/modals/ErrorModal';
 import { api } from '@/lib/api';
 import type { RicePrice } from '@/lib/ricePricing';
@@ -31,10 +35,20 @@ interface ClaimResult {
   points: number;
 }
 
-interface SessionState {
+interface SessionDeposit {
+  event_id: string;
+  type: string;
+  label: string;
+  points: number;
+  created_at: string;
+}
+
+interface SessionSync {
   session_id: string;
   points: number;
   updated_at: string;
+  last_deposit: SessionDeposit | null;
+  ledger?: DepositItem[];
 }
 
 interface StatusData extends HardwareStatus {
@@ -65,6 +79,12 @@ function mergeDeposit(items: DepositItem[], deposit: DepositItem) {
   );
 }
 
+function ledgerSignature(items: DepositItem[]) {
+  return items
+    .map((item) => `${item.type}|${item.label}|${item.quantity}|${item.points}`)
+    .join('::');
+}
+
 function adminHeaders(): Record<string, string> {
   const token = window.localStorage.getItem('admin_token');
   return token ? { Authorization: `Bearer ${token}` } : {};
@@ -90,15 +110,20 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
   const [claimData, setClaimData] = useState<ClaimResult | null>(null);
   const [isClaimOpen, setIsClaimOpen] = useState(false);
   const [isRedeemOpen, setIsRedeemOpen] = useState(false);
+  const [intakeOpen, setIntakeOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [endSessionOpen, setEndSessionOpen] = useState(false);
+  const lastDepositEventRef = useRef<string | null>(null);
+  const ledgerSignatureRef = useRef('');
   const router = useRouter();
   const activePrice = ricePricing.find((price) => price.is_active) ?? ricePricing[0];
   const endSession = useCallback(() => {
     window.sessionStorage.removeItem(testingMode ? 'admin_test_session_id' : 'kiosk_session_id');
     router.push('/');
   }, [router, testingMode]);
+
+  const closeIntake = useCallback(() => setIntakeOpen(false), []);
 
   useInactivityTimer({
     enabled: Boolean(sessionId) && !isLoading,
@@ -129,12 +154,16 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
           window.sessionStorage.setItem(sessionKey, id);
         }
 
-        const session = await api<SessionState>(`/api/session/${id}`, {
+        const session = await api<SessionSync>(`/api/kiosk/session/${id}`, {
           headers: testingHeaders(testingMode),
         });
         setSessionId(id);
         if (session.success && session.data) {
+          const ledger = session.data.ledger ?? [];
           setSessionPoints(session.data.points);
+          setDeposits(ledger);
+          ledgerSignatureRef.current = ledgerSignature(ledger);
+          lastDepositEventRef.current = session.data.last_deposit?.event_id ?? null;
         } else {
           throw new Error(session.error?.message ?? 'The kiosk session could not be loaded.');
         }
@@ -161,6 +190,69 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
     }, 15000);
     return () => window.clearInterval(timer);
   }, [loadStatus]);
+
+  // Sync points credited by the dedicated chute scanner, which posts deposits
+  // to whichever kiosk session is active. Poll every second while on screen.
+  useEffect(() => {
+    if (!sessionId || isLoading || testingMode) return;
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const sync = async () => {
+      if (inFlight) return;
+      inFlight = true;
+
+      try {
+        const res = await api<SessionSync>(`/api/kiosk/session/${sessionId}`, {
+          headers: testingHeaders(testingMode),
+        });
+        if (cancelled || !res.success || !res.data) return;
+
+        const data = res.data;
+        setSessionPoints(data.points);
+
+        if (data.ledger) {
+          const signature = ledgerSignature(data.ledger);
+          if (signature !== ledgerSignatureRef.current) {
+            ledgerSignatureRef.current = signature;
+            setDeposits(data.ledger);
+          }
+        }
+
+        const deposit = data.last_deposit;
+        if (deposit && deposit.event_id !== lastDepositEventRef.current) {
+          lastDepositEventRef.current = deposit.event_id;
+
+          if (!data.ledger) {
+            setDeposits((current) =>
+              mergeDeposit(current, {
+                type: deposit.type,
+                label: deposit.label,
+                quantity: 1,
+                points: deposit.points,
+              }),
+            );
+          }
+
+          setSuccessMessage(`+${deposit.points} pts — ${deposit.label}`);
+          window.dispatchEvent(new CustomEvent('kiosk:deposit', { detail: deposit }));
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void sync();
+    const timer = window.setInterval(() => {
+      void sync();
+    }, 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [sessionId, isLoading, testingMode]);
 
   useEffect(() => {
     if (!successMessage) return;
@@ -225,6 +317,12 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
   function handleDispensed(result: DispenseResult) {
     setSessionPoints(result.points_remaining);
     setRiceInventory(result.rice_inventory);
+
+    if (isActuatorFailure(result)) {
+      setSuccessMessage(null);
+      return;
+    }
+
     setSuccessMessage(result.message);
   }
 
@@ -260,19 +358,13 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
           </section>
         </main>
       ) : (
-        <main className="grid flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
+        <main className="grid flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_332px]">
           <section className="flex min-h-0 flex-col border-b border-rule lg:border-b-0 lg:border-r">
-             <SessionReadout points={sessionPoints} pointsPerPack={activePrice?.points_price} />
+            <SessionReadout points={sessionPoints} pointsPerPack={activePrice?.points_price} />
             <DepositTable deposits={deposits} />
           </section>
 
           <div className="flex min-h-0 flex-col border-b border-rule lg:border-b-0">
-            <QrIntake
-              sessionId={sessionId}
-              requestHeaders={testingHeaders(testingMode)}
-              onLoaded={handlePointsLoaded}
-              onStatusChange={setIntakeStatus}
-            />
             <KioskSidebar
               points={sessionPoints}
               riceInventory={riceInventory}
@@ -280,6 +372,7 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
               busy={claiming}
               onClaim={handleClaim}
               onOpenRedeem={() => setIsRedeemOpen(true)}
+              onOpenIntake={() => setIntakeOpen(true)}
             />
           </div>
         </main>
@@ -324,6 +417,17 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
         alphanumeric={claimData?.alphanumeric || ''}
         points={claimData?.points || 0}
       />
+
+      {intakeOpen && (
+        <PointsIntakeModal
+          initialView="camera"
+          sessionId={sessionId}
+          requestHeaders={testingHeaders(testingMode)}
+          onLoaded={handlePointsLoaded}
+          onStatusChange={setIntakeStatus}
+          onClose={closeIntake}
+        />
+      )}
 
       {isRedeemOpen && (
         <RedeemModal

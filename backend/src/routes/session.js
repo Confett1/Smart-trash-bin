@@ -11,6 +11,7 @@ const {
 } = require('../services/store');
 const { errorResponse, successResponse } = require('../middleware/response');
 const { getActiveRicePricing } = require('../services/pricingService');
+const { triggerRiceDispense } = require('../services/actuatorService');
 
 const router = Router();
 
@@ -190,7 +191,33 @@ router.post('/dispense', async (req, res) => {
     return errorResponse(res, result.statusCode, result.code, result.message);
   }
 
-  return successResponse(res, result.payload);
+  const isTestingMode =
+    String(req.headers['x-testing-mode'] ?? '').toLowerCase() === 'true';
+
+  let actuator;
+  if (isTestingMode) {
+    actuator = { triggered: false, reason: 'TESTING_MODE' };
+  } else if (result.duplicate) {
+    actuator = { triggered: false, reason: 'ALREADY_DISPENSED' };
+  } else {
+    try {
+      actuator = await triggerRiceDispense({
+        quantity,
+        packSize: pricing.pack_size,
+      });
+    } catch (error) {
+      actuator = { triggered: false, error: error.message };
+    }
+
+    if (!actuator.triggered) {
+      console.warn(
+        `[dispense] Actuator not triggered for request ${request_id}:`,
+        actuator.error || actuator.reason || 'unknown error',
+      );
+    }
+  }
+
+  return successResponse(res, { ...result.payload, actuator });
 });
 
 module.exports = router;

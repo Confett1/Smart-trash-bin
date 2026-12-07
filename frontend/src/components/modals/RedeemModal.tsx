@@ -13,6 +13,13 @@ export interface DispenseResult {
   points_remaining: number;
   rice_inventory: number;
   message: string;
+  actuator?: {
+    triggered: boolean;
+    reason?: string;
+    error?: string;
+    dispensedPacks?: number;
+    status?: string;
+  };
 }
 
 interface RedeemModalProps {
@@ -26,8 +33,19 @@ interface RedeemModalProps {
 }
 
 const MAX_PACKS = 10;
+const DISPENSE_TIMEOUT_MS = 60000;
 
 type Step = 'select' | 'confirm' | 'dispensing';
+
+export function isActuatorFailure(result: DispenseResult): boolean {
+  const actuator = result.actuator;
+  return (
+    actuator !== undefined &&
+    actuator.triggered === false &&
+    actuator.reason !== 'TESTING_MODE' &&
+    actuator.reason !== 'ALREADY_DISPENSED'
+  );
+}
 
 export function RedeemModal({
   onClose,
@@ -57,6 +75,7 @@ export function RedeemModal({
   const [step, setStep] = useState<Step>('select');
   const [error, setError] = useState<string | null>(null);
   const [requestId, setRequestId] = useState<string | null>(null);
+  const [hardwareFailed, setHardwareFailed] = useState(false);
 
   useEffect(() => {
     function handleKey(event: KeyboardEvent) {
@@ -77,6 +96,7 @@ export function RedeemModal({
 
   function changeQuantity(delta: number) {
     setError(null);
+    setHardwareFailed(false);
     setRequestId(null);
     setQuantity((current) => {
       const next = current + delta;
@@ -91,20 +111,35 @@ export function RedeemModal({
     const id = requestId ?? crypto.randomUUID();
     setRequestId(id);
     setError(null);
+    setHardwareFailed(false);
     setStep('dispensing');
 
-    const res = await api<DispenseResult>('/api/session/dispense', {
-      method: 'POST',
-      headers: requestHeaders,
-      body: JSON.stringify({
-        session_id: sessionId,
-        quantity,
-        request_id: id,
-      }),
-    });
+    const res = await api<DispenseResult>(
+      '/api/session/dispense',
+      {
+        method: 'POST',
+        headers: requestHeaders,
+        body: JSON.stringify({
+          session_id: sessionId,
+          quantity,
+          request_id: id,
+        }),
+      },
+      DISPENSE_TIMEOUT_MS,
+    );
 
     if (res.success && res.data) {
       onDispensed(res.data);
+
+      if (isActuatorFailure(res.data)) {
+        setHardwareFailed(true);
+        setError(
+          'The machine did not confirm dispensing. Points and stock were recorded. Contact an operator before trying again.',
+        );
+        setStep('confirm');
+        return;
+      }
+
       onClose();
       return;
     }
@@ -308,20 +343,36 @@ export function RedeemModal({
             )}
 
             <div className="mt-6 grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setStep('select')}
-                className="flex h-14 items-center justify-center border border-rule bg-paper font-display text-sm font-semibold text-ink transition-colors hover:bg-zinc-50"
-              >
-                Back
-              </button>
-              <button
-                type="button"
-                onClick={handleDispense}
-                className="flex h-14 items-center justify-center bg-intake font-display text-sm font-semibold text-white transition-colors hover:bg-emerald-600"
-              >
-                {error ? 'Retry dispense' : `Dispense ${quantity}`}
-              </button>
+              {hardwareFailed ? (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="col-span-2 flex h-14 items-center justify-center border border-rule bg-paper font-display text-sm font-semibold text-ink transition-colors hover:bg-zinc-50"
+                >
+                  Close
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setHardwareFailed(false);
+                      setStep('select');
+                    }}
+                    className="flex h-14 items-center justify-center border border-rule bg-paper font-display text-sm font-semibold text-ink transition-colors hover:bg-zinc-50"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDispense}
+                    className="flex h-14 items-center justify-center bg-intake font-display text-sm font-semibold text-white transition-colors hover:bg-emerald-600"
+                  >
+                    {error ? 'Retry dispense' : `Dispense ${quantity}`}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         )}
