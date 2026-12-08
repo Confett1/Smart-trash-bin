@@ -11,3 +11,6 @@
 
 
 agents.md
+
+# Legacy server-side vision model; cloud inference runs in the browser.
+backend/models/

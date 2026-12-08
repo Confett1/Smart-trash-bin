@@ -9,6 +9,7 @@ interface KioskSidebarProps {
   busy?: boolean;
   onClaim: () => void;
   onOpenRedeem: () => void;
+  onOpenIntake: () => void;
 }
 
 const HOPPER_CAPACITY = 50;
@@ -21,6 +22,7 @@ export function KioskSidebar({
   busy = false,
   onClaim,
   onOpenRedeem,
+  onOpenIntake,
 }: KioskSidebarProps) {
   const outOfStock = riceInventory <= 0;
   const activePricing = ricePricing.filter((price) => price.is_active);
@@ -40,47 +42,59 @@ export function KioskSidebar({
   );
 
   return (
-    <aside className="grid gap-8 px-5 py-8 sm:grid-cols-2 sm:gap-x-10 sm:px-6 lg:flex lg:flex-col lg:px-8">
-      <section>
-        <p className="font-data text-[10px] uppercase tracking-[0.24em] text-muted">
+    <aside className="flex min-h-0 flex-col gap-6 overflow-y-auto px-5 py-6 sm:px-6 lg:px-6 lg:py-7">
+      <section aria-labelledby="saved-points" className="border border-rule p-4">
+        <p
+          id="saved-points"
+          className="font-data text-[10px] uppercase tracking-[0.24em] text-muted"
+        >
           Saved points
         </p>
-        <h2 className="mt-2 font-display text-xl font-semibold text-ink">
-          Claim extra points
+        <h2 className="mt-2 font-display text-xl font-semibold leading-snug text-ink">
+          Claim extra points or add existing points
         </h2>
-        <p className="mt-2 max-w-sm text-sm leading-relaxed text-muted">
+        <p className="mt-2 text-sm leading-relaxed text-muted">
           Move this session&apos;s points to a single-use code you can scan here
           whenever you are ready to redeem.
         </p>
-        <button
-          type="button"
-          onClick={onClaim}
-          disabled={points <= 0 || busy}
-          className="mt-4 flex h-14 w-full items-center justify-center border border-ink bg-paper px-5 font-display text-sm font-semibold text-ink transition-colors hover:bg-zinc-50 active:bg-zinc-100 disabled:cursor-not-allowed disabled:border-rule disabled:text-muted disabled:hover:bg-paper"
-        >
-          {busy ? 'Creating claim' : `Claim ${points > 0 ? `${points} points` : 'points'}`}
-        </button>
+
+        <div className="mt-4 grid gap-2">
+          <button
+            type="button"
+            onClick={onOpenIntake}
+            className="flex h-14 w-full touch-manipulation items-center justify-center bg-ink px-4 font-display text-sm font-semibold text-white transition-colors hover:bg-signal"
+          >
+            Points Intake
+          </button>
+          <button
+            type="button"
+            onClick={onClaim}
+            disabled={points <= 0 || busy}
+            className="flex h-14 w-full touch-manipulation items-center justify-center border border-ink bg-paper px-4 font-display text-sm font-semibold text-ink transition-colors hover:bg-zinc-50 active:bg-zinc-100 disabled:cursor-not-allowed disabled:border-rule disabled:text-muted disabled:hover:bg-paper"
+          >
+            {busy ? 'Creating claim' : 'Claim points'}
+          </button>
+        </div>
+
         {points <= 0 && (
-          <p className="mt-2 font-data text-[10px] uppercase tracking-[0.12em] text-muted">
+          <p className="mt-3 font-data text-[10px] uppercase tracking-[0.12em] text-muted">
             Deposit an accepted item to earn points.
           </p>
         )}
       </section>
-
-      <div aria-hidden className="hidden border-t border-rule lg:block" />
 
       <section>
         <div className="flex items-start justify-between gap-4">
           <p className="font-data text-[10px] uppercase tracking-[0.24em] text-muted">
             Rice vendo
           </p>
-          <p className="font-data text-[10px] uppercase tracking-[0.16em] text-muted">
+          <p className="max-w-[10rem] text-right font-data text-[10px] uppercase tracking-[0.16em] text-muted">
             {pricingAvailable ? `${packSizes} kg` : '—'}
           </p>
         </div>
 
         <div className="mt-3 flex items-end gap-2">
-          <span className="font-display text-6xl font-extrabold leading-none tabular-nums text-ink">
+          <span className="font-display text-5xl font-extrabold leading-none tabular-nums text-ink xl:text-6xl">
             {riceInventory}
           </span>
           <span className="mb-1 font-data text-[10px] uppercase tracking-[0.14em] text-muted">

@@ -16,25 +16,19 @@ async function seedDefaultAdmin() {
   }
 
   try {
-    // Check if admin_users table has any records
-    const [rows] = await pool.query('SELECT COUNT(*) as count FROM admin_users');
-    
-    if (rows[0].count > 0) {
-      console.log('[db] Admin users already exist in database');
-      return;
-    }
-
     // Hash the default password
     const hashedPassword = await bcrypt.hash(config.defaultAdminPass, 10);
 
-    // Insert default admin user
+    // Idempotent seed. Concurrent cold starts may race here; the unique key on
+    // username makes the insert a no-op instead of a duplicate-key failure.
     await pool.query(
       `INSERT INTO admin_users (username, password_hash, role, is_active, created_at, updated_at)
-       VALUES (?, ?, 'admin', 1, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))`,
+       VALUES (?, ?, 'admin', 1, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))
+       ON DUPLICATE KEY UPDATE username = username`,
       [config.defaultAdminUser, hashedPassword]
     );
 
-    console.log(`[db] ✓ Seeded default admin user: ${config.defaultAdminUser}`);
+    console.log(`[db] Admin seed ensured for: ${config.defaultAdminUser}`);
   } catch (err) {
     console.error('[db] Failed to seed admin user:', err.message);
     throw err;

@@ -6,8 +6,6 @@ import { AdminHeader, type AdminTab } from '@/components/admin/AdminHeader';
 import { AnalyticsView } from '@/components/admin/analytics';
 import { ReportsView } from '@/components/admin/reports';
 import { VendoView } from '@/components/admin/vendo';
-import { TestingView } from '@/components/admin/testing';
-import type { TestingActionResult } from '@/components/admin/testing/TestingView';
 import { Loader } from '@/components/Loader';
 import { useAdminInactivityLogout } from '@/hooks/useAdminInactivityLogout';
 import { api } from '@/lib/api';
@@ -17,7 +15,28 @@ import {
   clearAdminSession,
   isAuthFailure,
 } from '@/lib/adminSession';
-import type { StatusData, InventoryResponse, PricingResponse, ReportsResponse } from '@/lib/adminTypes';
+import type {
+  StatusData,
+  InventoryResponse,
+  PricingResponse,
+  ReportsResponse,
+  Esp32CheckResult,
+} from '@/lib/adminTypes';
+
+type MaterialConfig = { code: string; label: string; points: number };
+
+function toMaterialList(value: unknown): MaterialConfig[] {
+  if (Array.isArray(value)) return value as MaterialConfig[];
+  if (value && typeof value === 'object') {
+    return Object.entries(value).flatMap(([code, entry]) => {
+      if (!entry || typeof entry !== 'object') return [];
+      const { label, points } = entry as { label?: unknown; points?: unknown };
+      if (typeof label !== 'string' || typeof points !== 'number') return [];
+      return [{ code, label, points }];
+    });
+  }
+  return [];
+}
 
 export default function AdminPage() {
   const [hw, setHw] = useState<StatusData | null>(null);
@@ -32,9 +51,12 @@ export default function AdminPage() {
   const [reports, setReports] = useState<ReportsResponse['reports'] | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTab>('analytics');
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
-  const [materials, setMaterials] = useState<Array<{ code: string; label: string; points: number }>>([]);
+  const [materials, setMaterials] = useState<MaterialConfig[]>([]);
   const [materialsBusy, setMaterialsBusy] = useState(false);
   const [materialsMessage, setMaterialsMessage] = useState<string | null>(null);
+  const [hardwareChecking, setHardwareChecking] = useState(false);
+  const [hardwareProbe, setHardwareProbe] = useState<Esp32CheckResult | null>(null);
+  const [hardwareCheckError, setHardwareCheckError] = useState<string | null>(null);
   const router = useRouter();
 
   const { warningSeconds, stayActive } = useAdminInactivityLogout();
@@ -43,6 +65,50 @@ export default function AdminPage() {
     clearAdminSession();
     router.replace('/admin/login');
   }, [router]);
+
+  const handleCheckHardware = useCallback(async () => {
+    const token = window.localStorage.getItem(ADMIN_TOKEN_KEY);
+    if (!token || hardwareChecking) return;
+
+    setHardwareChecking(true);
+    setHardwareCheckError(null);
+
+    const [statusRes, probeRes] = await Promise.all([
+      api<StatusData>('/api/status'),
+      api<Esp32CheckResult>('/api/admin/hardware/esp32-check', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    ]);
+
+    if (isAuthFailure(probeRes)) {
+      setHardwareChecking(false);
+      logout();
+      return;
+    }
+
+    if (statusRes.success && statusRes.data) {
+      setHw(statusRes.data);
+    }
+
+    if (probeRes.success && probeRes.data) {
+      setHardwareProbe(probeRes.data);
+    } else {
+      setHardwareProbe(null);
+      setHardwareCheckError(
+        probeRes.error?.message ??
+          statusRes.error?.message ??
+          'The hardware check could not be completed.',
+      );
+    }
+
+    if (!statusRes.success && probeRes.success) {
+      setHardwareCheckError(
+        statusRes.error?.message ?? 'Hardware status could not be refreshed.',
+      );
+    }
+
+    setHardwareChecking(false);
+  }, [hardwareChecking, logout]);
 
   useEffect(() => {
     const token = window.localStorage.getItem(ADMIN_TOKEN_KEY);
@@ -71,7 +137,7 @@ export default function AdminPage() {
 
       if (statusRes.success && statusRes.data) {
         setHw(statusRes.data);
-        setMaterials(statusRes.data.accepted_materials ?? []);
+        setMaterials(toMaterialList(statusRes.data.accepted_materials));
       }
 
       if (isAuthFailure(inventoryRes) || isAuthFailure(pricingRes) || isAuthFailure(reportsRes)) {
@@ -100,6 +166,36 @@ export default function AdminPage() {
       cancelled = true;
     };
   }, [logout, router]);
+
+  // Poll the status rail so live hardware heartbeats (camera, bin fill) update
+  // without a manual refresh. Materials are left to the initial load so unsaved
+  // point edits in the vendo tab are not reset.
+  useEffect(() => {
+    const token = window.localStorage.getItem(ADMIN_TOKEN_KEY);
+    if (!token) return;
+
+    const timer = window.setInterval(async () => {
+      const [statusRes, inventoryRes] = await Promise.all([
+        api<StatusData>('/api/status'),
+        api<InventoryResponse>('/api/admin/inventory', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
+
+      if (statusRes.success && statusRes.data) setHw(statusRes.data);
+
+      if (isAuthFailure(inventoryRes)) {
+        logout();
+        return;
+      }
+
+      if (inventoryRes.success && inventoryRes.data) {
+        setRiceInventory(inventoryRes.data.riceInventory);
+      }
+    }, 10000);
+
+    return () => window.clearInterval(timer);
+  }, [logout]);
 
   async function handleAddRice() {
     const amount = Number.parseInt(addAmount, 10);
@@ -207,7 +303,7 @@ export default function AdminPage() {
     if (!token || materialsBusy) return;
     setMaterialsBusy(true);
     setMaterialsMessage(null);
-    const res = await api<{ acceptedMaterials: Array<{ code: string; label: string; points: number }> }>('/api/admin/materials', {
+    const res = await api<{ acceptedMaterials: unknown }>('/api/admin/materials', {
       method: 'PUT',
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify({ code, points }),
@@ -218,66 +314,12 @@ export default function AdminPage() {
       return;
     }
     if (res.success && res.data) {
-      setMaterials(res.data.acceptedMaterials);
+      setMaterials(toMaterialList(res.data.acceptedMaterials));
       setMaterialsMessage('Material points updated.');
     } else {
       setMaterialsMessage(res.error?.message ?? 'Could not update material points.');
     }
     setMaterialsBusy(false);
-  }
-
-  async function handleAddTestPoints(points: number) {
-    const token = window.localStorage.getItem(ADMIN_TOKEN_KEY);
-    const sessionId = window.sessionStorage.getItem('admin_test_session_id');
-    if (!token || !sessionId) return null;
-
-    const res = await api<TestingActionResult>('/api/admin/testing/points', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'X-Testing-Mode': 'true' },
-      body: JSON.stringify({ session_id: sessionId, points }),
-    });
-
-    if (isAuthFailure(res)) {
-      logout();
-      return null;
-    }
-    return res.success && res.data ? res.data : null;
-  }
-
-  async function handleAddTestMaterial(type: string) {
-    const token = window.localStorage.getItem(ADMIN_TOKEN_KEY);
-    const sessionId = window.sessionStorage.getItem('admin_test_session_id');
-    if (!token || !sessionId) return null;
-
-    const res = await api<TestingActionResult>('/api/admin/testing/deposit', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'X-Testing-Mode': 'true' },
-      body: JSON.stringify({ session_id: sessionId, type }),
-    });
-
-    if (isAuthFailure(res)) {
-      logout();
-      return null;
-    }
-    return res.success && res.data ? res.data : null;
-  }
-
-  async function handleResetTestSession() {
-    const token = window.localStorage.getItem(ADMIN_TOKEN_KEY);
-    const sessionId = window.sessionStorage.getItem('admin_test_session_id');
-    if (!token || !sessionId) return null;
-
-    const res = await api<TestingActionResult>('/api/admin/testing/reset', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'X-Testing-Mode': 'true' },
-      body: JSON.stringify({ session_id: sessionId }),
-    });
-
-    if (isAuthFailure(res)) {
-      logout();
-      return null;
-    }
-    return res.success && res.data ? { ...res.data, reset: true } : null;
   }
 
   if (loading) {
@@ -303,6 +345,10 @@ export default function AdminPage() {
           hw={hw}
           riceInventory={riceInventory}
           reports={reports}
+          hardwareChecking={hardwareChecking}
+          hardwareProbe={hardwareProbe}
+          hardwareCheckError={hardwareCheckError}
+          onCheckHardware={handleCheckHardware}
         />
       ) : activeTab === 'vendo' ? (
         <VendoView
@@ -325,16 +371,8 @@ export default function AdminPage() {
           materialsMessage={materialsMessage}
           onSaveMaterial={handleSaveMaterial}
         />
-      ) : activeTab === 'reports' ? (
-        <ReportsView onAuthFailure={logout} />
       ) : (
-        <TestingView
-          testBusy={false}
-          testMessage={null}
-          onAddPoints={handleAddTestPoints}
-          onAddMaterial={handleAddTestMaterial}
-          onReset={handleResetTestSession}
-        />
+        <ReportsView onAuthFailure={logout} />
       )}
     </div>
   );

@@ -568,7 +568,30 @@ async function resetRiceInventory() {
   });
 }
 
+/**
+ * Wipe all sandbox transactional state so a test session leaves no residue.
+ * Only valid for the local SQLite testing backend; live MySQL is never routed
+ * here (see the store facade).
+ */
+async function resetSandbox() {
+  return withImmediateTransaction(() => {
+    db.exec('DELETE FROM trash_deposits');
+    db.exec('DELETE FROM rice_dispenses');
+    db.exec('DELETE FROM points_codes');
+    db.exec('DELETE FROM kiosk_sessions');
+    db.prepare(
+      `INSERT INTO rice_inventory (id, packs_available, low_stock_threshold, updated_at)
+       VALUES (1, 50, 5, ?)
+       ON CONFLICT (id) DO UPDATE
+         SET packs_available = 50,
+             updated_at = excluded.updated_at`,
+    ).run(nowIso());
+    return { rice_inventory: 50 };
+  });
+}
+
 module.exports = {
+  resetSandbox,
   depositExists,
   saveDeposit,
   recordAcceptedDeposit,

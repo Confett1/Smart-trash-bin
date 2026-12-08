@@ -5,11 +5,23 @@ const { ACCEPTED_MATERIALS } = require('../config/rules');
 
 const CACHE_TTL_MS = 60 * 1000;
 
+/**
+ * Legacy categories that must never appear as active intake options, even if a
+ * stale row still carries is_active = 1 in the database. The migration also
+ * sets is_active = 0, but this guard keeps the live kiosk and admin lists clean
+ * regardless of migration state.
+ */
+const DEACTIVATED_MATERIAL_CODES = new Set(['plastic_waste']);
+
 let cache = null;
 let cachedAt = 0;
 
 function fallbackMaterials() {
-  return ACCEPTED_MATERIALS;
+  return Object.fromEntries(
+    Object.entries(ACCEPTED_MATERIALS).filter(
+      ([code]) => !DEACTIVATED_MATERIAL_CODES.has(code),
+    ),
+  );
 }
 
 /**
@@ -30,6 +42,7 @@ async function getAcceptedMaterials() {
 
     const materials = {};
     for (const row of rows) {
+      if (DEACTIVATED_MATERIAL_CODES.has(row.code)) continue;
       materials[row.code] = { label: row.label, points: row.points };
     }
 

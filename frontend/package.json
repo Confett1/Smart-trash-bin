@@ -4,14 +4,20 @@
   "private": true,
   "scripts": {
     "dev": "next dev -H 0.0.0.0",
-    "dev:https": "next dev --experimental-https -H 0.0.0.0",
+    "dev:https": "node scripts/dev-https.mjs",
+    "ca": "node scripts/serve-ca.mjs",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "copy:ort": "node scripts/copy-ort.mjs",
+    "predev": "node scripts/copy-ort.mjs",
+    "prebuild": "node scripts/copy-ort.mjs",
+    "postinstall": "node scripts/copy-ort.mjs"
   },
   "dependencies": {
     "html5-qrcode": "^2.3.8",
     "next": "16.4.2",
+    "onnxruntime-web": "^1.31.1",
     "qrcode.react": "^4.2.0",
     "react": "19.3.0",
     "react-dom": "19.3.0"

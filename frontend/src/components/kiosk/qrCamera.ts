@@ -12,7 +12,7 @@ export function cameraEnvironment(): { available: boolean; message: string } {
     return {
       available: false,
       message:
-        'Camera scanning needs HTTPS or localhost. This page is on a network address, so enter the code below.',
+        'Camera scanning needs HTTPS. Start npm run dev:https, trust the Smart Bin local certificate on this device, then reload. You can enter the code below instead.',
     };
   }
 

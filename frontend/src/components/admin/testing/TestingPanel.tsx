@@ -4,9 +4,8 @@ import { useState } from 'react';
 
 const TEST_MATERIALS = [
   { type: 'plastic_bottle', label: 'Plastic bottle', points: 5 },
-  { type: 'plastic_waste', label: 'Plastic waste', points: 3 },
-  { type: 'glass_bottle', label: 'Glass bottle', points: 8 },
-  { type: 'glass', label: 'Glass', points: 6 },
+  { type: 'plastic_wrappers', label: 'Plastic wrappers', points: 2 },
+  { type: 'paper_materials', label: 'Paper materials', points: 2 },
   { type: 'can', label: 'Aluminum can', points: 7 },
   { type: 'cardboard', label: 'Cardboard', points: 4 },
 ];

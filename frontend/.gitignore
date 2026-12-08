@@ -40,4 +40,7 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-certificates
+# local HTTPS certificates and private keys
+/certificates/
+# Generated onnxruntime-web WASM assets
+/public/ort/

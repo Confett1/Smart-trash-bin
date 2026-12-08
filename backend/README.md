@@ -27,6 +27,35 @@ under `/api`. For production, run `npm start` instead of `npm run dev`.
 
 The frontend is a separate app and is not started from this folder; see `frontend/README.md`.
 
+## Deploy to Vercel
+
+This API runs as a Vercel Node function. Create the project with **Root Directory**
+`backend/`; `vercel.json` and `api/index.js` route every request into the Express app.
+
+- Node runtime: `24.x` (declared in `package.json`).
+- Set `DEMO_MODE=true` for the hosted demo so actuator actions are recorded as
+  `simulated` instead of waiting on physical hardware.
+- Leave `VISION_ENABLED=false`. The scanner classifies images on the phone; the
+  legacy `/api/kiosk/classify` route returns `503 VISION_DISABLED`.
+- Set `SQLITE_PATH=/tmp/testing.sqlite`. The privileged testing sandbox is
+  ephemeral on Vercel, which is acceptable because testing data is disposable.
+- Configure `DB_*`, `QR_SECRET`, `JWT_SECRET`, `DEFAULT_ADMIN_USER`,
+  `DEFAULT_ADMIN_PASS`, and `CORS_ORIGIN` (the frontend origin) as environment
+  variables. Never commit them.
+- The backend never dials the ESP32. Devices poll outbound over HTTPS:
+  `POST /api/iot/heartbeat` claims a queued command, and
+  `POST /api/iot/command-ack` reports the result.
+
+## Scanner and IoT endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/kiosk/deposit` | On-device scanner posts `{ event_id, type, confidence }`; idempotent per `event_id`. |
+| `POST` | `/api/kiosk/scanner-heartbeat` | Marks the scanner camera online. |
+| `GET` | `/api/kiosk/session/:sessionId` | Session sync for the kiosk display. |
+| `POST` | `/api/iot/heartbeat` | ESP32 heartbeat; returns the next queued command. |
+| `POST` | `/api/iot/command-ack` | ESP32 acknowledges a command result. |
+
 ## Database
 
 Schema: `db/schema.sql` (MySQL 8). Apply it with:
@@ -47,6 +76,14 @@ Connection is configured in `.env`:
 
 The active hosted instance is Aiven for MySQL and requires TLS. Set `DB_SSL_CA` to the
 provider CA file to verify the server certificate.
+
+An existing database must also have the incremental migrations in `db/migrations/`
+applied. The IoT command queue requires `005_iot_command_queue.sql`; without it,
+`iot_devices`/`iot_commands` are missing and the outbound hardware queue reports
+`unavailable` (deposits and dispenses still work in demo/testing mode).
+Migrations `002` and `004` are marked `.superseded` and must not be run: the live
+rules keep `plastic_wrappers` at 40 points and `plastic_waste` active. See
+`db/migrations/README.md`.
 
 ### Tables
 

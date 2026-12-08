@@ -150,7 +150,7 @@ export function ReportsView({ onAuthFailure }: ReportsViewProps) {
               />
             </section>
 
-            <section className="border border-rule bg-paper" aria-label="Generated reports audit log">
+            <section className="overflow-hidden border border-rule bg-paper" aria-label="Generated reports audit log">
               <div className="border-b border-rule px-5 py-4 sm:px-6">
                 <p className="font-data text-[10px] uppercase tracking-[0.24em] text-muted">
                   Audit log

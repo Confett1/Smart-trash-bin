@@ -60,8 +60,7 @@ export function ClaimModal({
             {alphanumeric}
           </p>
           <p className="mt-2 max-w-xs text-center text-xs leading-relaxed text-muted">
-            Type this code into the points intake rail if the camera is
-            unavailable.
+            Enter this code under Points intake if the camera is unavailable.
           </p>
 
           <div className="mt-6 w-full border-t border-rule pt-5 text-center">

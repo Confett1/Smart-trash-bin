@@ -23,6 +23,7 @@ export interface QrIntakeProps {
   requestHeaders?: Record<string, string>;
   onLoaded: (creditedPoints: number, sessionPoints: number) => void;
   onStatusChange: (status: IntakeStatus) => void;
+  initialManual?: boolean;
 }
 
 export function useQrIntake({
@@ -30,6 +31,7 @@ export function useQrIntake({
   requestHeaders,
   onLoaded,
   onStatusChange,
+  initialManual = false,
 }: QrIntakeProps) {
   const [status, setStatus] = useState<IntakeStatus>('idle');
   const [message, setMessage] = useState('');
@@ -41,10 +43,11 @@ export function useQrIntake({
   const [requesting, setRequesting] = useState(false);
   const [cameraHint, setCameraHint] = useState('');
 
-  const [manualOpen, setManualOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(initialManual);
   const [manualCode, setManualCode] = useState('');
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const scanGenerationRef = useRef(0);
   const scanHandledRef = useRef(false);
   const submittingRef = useRef(false);
   const onLoadedRef = useRef(onLoaded);
@@ -86,6 +89,7 @@ export function useQrIntake({
 
   useEffect(() => {
     return () => {
+      scanGenerationRef.current += 1;
       void stopScanner();
     };
   }, [stopScanner]);
@@ -111,7 +115,6 @@ export function useQrIntake({
 
       submittingRef.current = true;
       setCameraOpen(false);
-      setManualOpen(false);
       transition('verifying', 'Checking this code.');
 
       const res = await api<ScanResult>('/api/session/scan', {
@@ -125,6 +128,7 @@ export function useQrIntake({
       if (res.success && res.data) {
         setCredited(res.data.credited_points);
         setManualCode('');
+        setManualOpen(false);
         transition(
           'loaded',
           res.data.message ?? `Loaded ${res.data.credited_points} points.`,
@@ -143,14 +147,16 @@ export function useQrIntake({
   );
 
   const startScanner = useCallback(
-    async (target: CameraTarget) => {
+    async (target: CameraTarget, generation: number) => {
       await stopScanner();
       await new Promise<void>((resolve) => {
         window.requestAnimationFrame(() => resolve());
       });
 
+      if (generation !== scanGenerationRef.current) return;
+
       if (!document.getElementById(READER_ID)) {
-        transition('unavailable', 'The scan bay did not open. Try again.');
+        transition('unavailable', 'The scanner did not open. Try again.');
         setCameraOpen(false);
         return;
       }
@@ -176,6 +182,7 @@ export function useQrIntake({
           (decodedText) => {
             if (scanHandledRef.current) return;
             scanHandledRef.current = true;
+            scanGenerationRef.current += 1;
             setCameraOpen(false);
             void (async () => {
               await stopScanner();
@@ -186,8 +193,14 @@ export function useQrIntake({
             // Per-frame misses are expected while the code is out of frame.
           },
         );
+        if (generation !== scanGenerationRef.current) {
+          await stopScanner();
+          return;
+        }
+
         transition('scanning', 'Hold the saved code inside the frame.');
       } catch (error) {
+        if (generation !== scanGenerationRef.current) return;
         handleCameraError(error);
       }
     },
@@ -195,7 +208,8 @@ export function useQrIntake({
   );
 
   const openScanner = useCallback(async () => {
-    if (requesting) return;
+    const generation = scanGenerationRef.current + 1;
+    scanGenerationRef.current = generation;
 
     const support = cameraEnvironment();
     if (!support.available) {
@@ -212,10 +226,11 @@ export function useQrIntake({
 
     try {
       const devices = await Html5Qrcode.getCameras();
+      if (generation !== scanGenerationRef.current) return;
       setCameras(devices);
 
       if (devices.length === 0) {
-        await startScanner({ facingMode: 'environment' });
+        await startScanner({ facingMode: 'environment' }, generation);
         return;
       }
 
@@ -224,57 +239,52 @@ export function useQrIntake({
         devices[0];
 
       setCameraId(preferred.id);
-      await startScanner(preferred.id);
+      await startScanner(preferred.id, generation);
     } catch (error) {
+      if (generation !== scanGenerationRef.current) return;
       handleCameraError(error);
     } finally {
-      setRequesting(false);
+      if (generation === scanGenerationRef.current) setRequesting(false);
     }
-  }, [handleCameraError, requesting, startScanner, transition]);
+  }, [handleCameraError, startScanner, transition]);
 
   const changeCamera = useCallback(
     async (nextId: string) => {
+      const generation = scanGenerationRef.current + 1;
+      scanGenerationRef.current = generation;
       setCameraId(nextId);
       setCameraOpen(true);
       transition('verifying', 'Switching camera.');
-      await startScanner(nextId);
+      await startScanner(nextId, generation);
     },
     [startScanner, transition],
   );
 
-  function reset() {
+  const reset = useCallback(() => {
+    scanGenerationRef.current += 1;
     void stopScanner();
     setCameraOpen(false);
+    setRequesting(false);
     setCredited(0);
     setManualOpen(false);
     setManualCode('');
     transition('idle', '');
-  }
+  }, [stopScanner, transition]);
 
-  function openManual() {
-    setManualOpen(true);
-    transition('idle', '');
-  }
-
-  function closeManual() {
-    setManualOpen(false);
-    setManualCode('');
-    if (status === 'rejected' || status === 'unavailable') {
-      transition('idle', '');
-    }
-  }
-
-  function enterCodeFromCamera() {
+  const openManual = useCallback(() => {
+    scanGenerationRef.current += 1;
     void stopScanner();
     setCameraOpen(false);
+    setRequesting(false);
     setManualOpen(true);
     transition('idle', '');
-  }
+  }, [stopScanner, transition]);
 
-  function submitManual() {
+  const submitManual = useCallback(() => {
+    scanGenerationRef.current += 1;
     void stopScanner();
     void submitToken(manualCode);
-  }
+  }, [manualCode, stopScanner, submitToken]);
 
   const busyState = status === 'verifying' || status === 'scanning';
   const showCamera = cameraOpen && (status === 'verifying' || status === 'scanning');
@@ -298,8 +308,6 @@ export function useQrIntake({
     changeCamera,
     reset,
     openManual,
-    closeManual,
-    enterCodeFromCamera,
     submitManual,
   };
 }

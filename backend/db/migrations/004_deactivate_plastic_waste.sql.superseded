@@ -1,0 +1,13 @@
+-- SUPERSEDED — DO NOT RUN.
+-- Production intentionally keeps plastic_waste active, so re-running this would
+-- silently retire an accepted category. Renamed to .superseded so no migration
+-- runner picks it up. Restore/rename intentionally to retire the category.
+--
+-- Migration: Deactivate the legacy plastic_waste category
+-- The category is retired from active intake. Rows are deactivated instead of
+-- deleted so historical deposits keep their material reference. Active
+-- materials are filtered by is_active = 1.
+
+UPDATE accepted_materials
+   SET is_active = 0
+ WHERE code = 'plastic_waste';

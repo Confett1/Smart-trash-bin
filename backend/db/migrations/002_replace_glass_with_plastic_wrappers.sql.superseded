@@ -1,0 +1,20 @@
+-- SUPERSEDED — DO NOT RUN.
+-- Production intentionally keeps plastic_wrappers at 40 points (not 2), so
+-- re-running this would overwrite the live pricing. Renamed to .superseded so
+-- no migration runner picks it up. To adopt the old 2-point rule, restore the
+-- original INSERT below intentionally.
+--
+-- Migration: Replace glass materials with plastic wrappers
+-- Glass rows are deactivated instead of deleted so historical deposits keep
+-- their material reference. Active materials are filtered by is_active = 1.
+
+UPDATE accepted_materials
+   SET is_active = 0
+ WHERE code IN ('glass_bottle', 'glass');
+
+INSERT INTO accepted_materials (code, label, points, is_active) VALUES
+  ('plastic_wrappers', 'Plastic Wrappers', 2, 1)
+ON DUPLICATE KEY UPDATE
+  label = VALUES(label),
+  points = VALUES(points),
+  is_active = VALUES(is_active);

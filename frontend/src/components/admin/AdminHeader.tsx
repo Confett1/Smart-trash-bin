@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { BrandMark } from '@/components/BrandMark';
 
-export type AdminTab = 'analytics' | 'vendo' | 'reports' | 'testing';
+export type AdminTab = 'analytics' | 'vendo' | 'reports';
 
 interface AdminHeaderProps {
   activeTab: AdminTab;
@@ -149,18 +149,6 @@ export function AdminHeader({
           }`}
         >
           Reports
-        </button>
-        <button
-          type="button"
-          onClick={() => onTabChange('testing')}
-          aria-current={activeTab === 'testing' ? 'page' : undefined}
-          className={`h-12 whitespace-nowrap border-b-2 px-4 font-data text-[10px] uppercase tracking-[0.18em] transition-colors ${
-            activeTab === 'testing'
-              ? 'border-ink text-ink'
-              : 'border-transparent text-muted hover:text-ink'
-          }`}
-        >
-          Testing kiosk
         </button>
         <span className="ml-auto hidden items-center font-data text-[10px] uppercase tracking-[0.16em] text-muted md:flex">
           Admin / 02

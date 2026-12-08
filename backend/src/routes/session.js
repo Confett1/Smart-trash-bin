@@ -1,6 +1,7 @@
 'use strict';
 
 const { Router } = require('express');
+const config = require('../config');
 const { generateQrToken, verifyQrToken } = require('../services/qrService');
 const {
   saveQr,
@@ -11,7 +12,7 @@ const {
 } = require('../services/store');
 const { errorResponse, successResponse } = require('../middleware/response');
 const { getActiveRicePricing } = require('../services/pricingService');
-const { triggerRiceDispense } = require('../services/actuatorService');
+const { enqueueForActiveDevice } = require('../services/iotService');
 
 const router = Router();
 
@@ -194,30 +195,39 @@ router.post('/dispense', async (req, res) => {
   const isTestingMode =
     String(req.headers['x-testing-mode'] ?? '').toLowerCase() === 'true';
 
+  let actuatorStatus;
   let actuator;
-  if (isTestingMode) {
-    actuator = { triggered: false, reason: 'TESTING_MODE' };
-  } else if (result.duplicate) {
-    actuator = { triggered: false, reason: 'ALREADY_DISPENSED' };
-  } else {
-    try {
-      actuator = await triggerRiceDispense({
-        quantity,
-        packSize: pricing.pack_size,
-      });
-    } catch (error) {
-      actuator = { triggered: false, error: error.message };
-    }
 
-    if (!actuator.triggered) {
+  if (config.demoMode || isTestingMode) {
+    // Hosted demo / sandbox: never touch physical hardware, and label the
+    // result so the UI can show "Simulated" instead of a real confirmation.
+    actuatorStatus = 'simulated';
+    actuator = { simulated: true, status: 'simulated' };
+  } else if (result.duplicate) {
+    actuatorStatus = 'already_dispensed';
+    actuator = { queued: false, status: 'already_dispensed' };
+  } else {
+    // The ESP32 is behind NAT; queue the command and let the device claim it.
+    const queued = await enqueueForActiveDevice({
+      command: 'DISPENSE',
+      payload: { packs: quantity, size: pricing.pack_size },
+    });
+    actuatorStatus = queued.queued ? 'queued' : 'unavailable';
+    actuator = queued;
+
+    if (!queued.queued) {
       console.warn(
-        `[dispense] Actuator not triggered for request ${request_id}:`,
-        actuator.error || actuator.reason || 'unknown error',
+        `[dispense] Command not queued for request ${request_id}:`,
+        queued.reason || 'unknown error',
       );
     }
   }
 
-  return successResponse(res, { ...result.payload, actuator });
+  return successResponse(res, {
+    ...result.payload,
+    actuator_status: actuatorStatus,
+    actuator,
+  });
 });
 
 module.exports = router;

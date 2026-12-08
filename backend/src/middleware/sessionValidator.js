@@ -3,14 +3,13 @@
 const { errorResponse } = require('./response');
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
-const KIOSK_SESSION_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 
 /**
- * Validate and refresh kiosk session with 5-minute timeout.
+ * Validate the kiosk session id format.
  * Middleware for /api/session/* routes.
- * 
- * Checks session_id validity and enforces 5-minute inactivity timeout.
- * If session is stale, it auto-expires and requires client to generate new session_id.
+ *
+ * Session lifecycle is handled by the store: an existing session keeps its
+ * points and ledger until the kiosk ends it or creates a new session id.
  */
 function validateKioskSession(req, res, next) {
   const sessionId = req.params.sessionId || req.body?.session_id;
@@ -33,6 +32,5 @@ function validateKioskSession(req, res, next) {
 
 module.exports = {
   validateKioskSession,
-  KIOSK_SESSION_TIMEOUT_MS,
   SESSION_ID_PATTERN,
 };

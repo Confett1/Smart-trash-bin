@@ -1,11 +1,10 @@
 node_modules/
 .env
 *.log
-# Exclude database dumps/seeds and tests from version control
-db/
-test/
 
 # Local data directory
 .data/
 !.data/.gitkeep
 
+# Legacy server-side vision model; cloud inference runs in the browser.
+models/

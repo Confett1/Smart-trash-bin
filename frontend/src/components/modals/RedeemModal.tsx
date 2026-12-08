@@ -13,12 +13,16 @@ export interface DispenseResult {
   points_remaining: number;
   rice_inventory: number;
   message: string;
+  actuator_status?: string;
   actuator?: {
-    triggered: boolean;
-    reason?: string;
-    error?: string;
-    dispensedPacks?: number;
+    simulated?: boolean;
+    queued?: boolean;
     status?: string;
+    reason?: string | null;
+    error?: string;
+    commandId?: number | null;
+    triggered?: boolean;
+    dispensedPacks?: number;
   };
 }
 
@@ -35,16 +39,35 @@ interface RedeemModalProps {
 const MAX_PACKS = 10;
 const DISPENSE_TIMEOUT_MS = 60000;
 
-type Step = 'select' | 'confirm' | 'dispensing';
+type Step = 'select' | 'confirm' | 'dispensing' | 'result';
+
+export type ActuatorOutcome = 'confirmed' | 'simulated' | 'queued' | 'failed';
+
+/**
+ * Classify a dispense response so the UI never presents a simulated, queued, or
+ * failed dispense as a completed physical drop.
+ */
+export function resolveActuatorOutcome(result: DispenseResult): ActuatorOutcome {
+  const status = result.actuator_status ?? result.actuator?.status;
+
+  if (status === 'simulated') return 'simulated';
+  if (status === 'queued') return 'queued';
+  if (status === 'unavailable') return 'failed';
+  if (status === 'already_dispensed') return 'confirmed';
+
+  // Legacy actuator shape: `triggered === false` meant the hardware did not run.
+  if (result.actuator && result.actuator.triggered === false) {
+    const reason = result.actuator.reason;
+    if (reason === 'TESTING_MODE') return 'simulated';
+    if (reason === 'ALREADY_DISPENSED') return 'confirmed';
+    return 'failed';
+  }
+
+  return 'confirmed';
+}
 
 export function isActuatorFailure(result: DispenseResult): boolean {
-  const actuator = result.actuator;
-  return (
-    actuator !== undefined &&
-    actuator.triggered === false &&
-    actuator.reason !== 'TESTING_MODE' &&
-    actuator.reason !== 'ALREADY_DISPENSED'
-  );
+  return resolveActuatorOutcome(result) === 'failed';
 }
 
 export function RedeemModal({
@@ -76,6 +99,7 @@ export function RedeemModal({
   const [error, setError] = useState<string | null>(null);
   const [requestId, setRequestId] = useState<string | null>(null);
   const [hardwareFailed, setHardwareFailed] = useState(false);
+  const [notice, setNotice] = useState<{ outcome: ActuatorOutcome; result: DispenseResult } | null>(null);
 
   useEffect(() => {
     function handleKey(event: KeyboardEvent) {
@@ -98,6 +122,7 @@ export function RedeemModal({
     setError(null);
     setHardwareFailed(false);
     setRequestId(null);
+    setNotice(null);
     setQuantity((current) => {
       const next = current + delta;
       if (next < 1 || next > ceiling) return current;
@@ -112,6 +137,7 @@ export function RedeemModal({
     setRequestId(id);
     setError(null);
     setHardwareFailed(false);
+    setNotice(null);
     setStep('dispensing');
 
     const res = await api<DispenseResult>(
@@ -131,12 +157,20 @@ export function RedeemModal({
     if (res.success && res.data) {
       onDispensed(res.data);
 
-      if (isActuatorFailure(res.data)) {
+      const resolved = resolveActuatorOutcome(res.data);
+
+      if (resolved === 'failed') {
         setHardwareFailed(true);
         setError(
           'The machine did not confirm dispensing. Points and stock were recorded. Contact an operator before trying again.',
         );
         setStep('confirm');
+        return;
+      }
+
+      if (resolved === 'simulated' || resolved === 'queued') {
+        setNotice({ outcome: resolved, result: res.data });
+        setStep('result');
         return;
       }
 
@@ -358,6 +392,7 @@ export function RedeemModal({
                     onClick={() => {
                       setError(null);
                       setHardwareFailed(false);
+                      setNotice(null);
                       setStep('select');
                     }}
                     className="flex h-14 items-center justify-center border border-rule bg-paper font-display text-sm font-semibold text-ink transition-colors hover:bg-zinc-50"
@@ -393,6 +428,57 @@ export function RedeemModal({
             <div className="mt-6">
               <Loader label="Awaiting dispense confirmation" />
             </div>
+          </div>
+        )}
+
+        {step === 'result' && notice && (
+          <div className="px-6 py-8">
+            <div
+              className={`border px-4 py-4 ${
+                notice.outcome === 'simulated' ? 'border-caution' : 'border-signal'
+              }`}
+            >
+              <p
+                className={`font-data text-[10px] uppercase tracking-[0.24em] ${
+                  notice.outcome === 'simulated' ? 'text-caution' : 'text-signal'
+                }`}
+              >
+                {notice.outcome === 'simulated' ? 'Simulated dispense' : 'Dispense queued'}
+              </p>
+              <p className="mt-2 font-display text-xl font-semibold text-ink">
+                {notice.result.quantity_dispensed}{' '}
+                {notice.result.quantity_dispensed === 1 ? 'pack' : 'packs'} of{' '}
+                {notice.result.pack_size ?? selectedPack?.pack_size ?? ''} kg
+              </p>
+              <p className="mt-2 text-sm leading-relaxed text-muted">
+                {notice.outcome === 'simulated'
+                  ? 'Demo mode: no physical rice was dispensed. Points and stock were recorded as a simulation.'
+                  : 'The command is queued for the ESP32. Confirm the pack drop at the vendo before treating it as complete.'}
+              </p>
+            </div>
+
+            <dl className="mt-5 divide-y divide-zinc-100 border-y border-rule">
+              <div className="flex items-center justify-between py-3">
+                <dt className="text-sm text-muted">Points remaining</dt>
+                <dd className="font-data text-sm font-medium tabular-nums text-ink">
+                  {notice.result.points_remaining} pts
+                </dd>
+              </div>
+              <div className="flex items-center justify-between py-3">
+                <dt className="text-sm text-muted">Packs in vendo</dt>
+                <dd className="font-data text-sm font-medium tabular-nums text-ink">
+                  {notice.result.rice_inventory}
+                </dd>
+              </div>
+            </dl>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-6 flex h-14 w-full items-center justify-center border border-ink bg-ink font-display text-sm font-semibold text-white transition-colors hover:bg-signal"
+            >
+              Close
+            </button>
           </div>
         )}
       </div>

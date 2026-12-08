@@ -13,12 +13,21 @@ import { ClaimModal } from '@/components/modals/ClaimModal';
 import {
   RedeemModal,
   isActuatorFailure,
+  resolveActuatorOutcome,
   type DispenseResult,
 } from '@/components/modals/RedeemModal';
 import { ErrorModal } from '@/components/modals/ErrorModal';
 import { api } from '@/lib/api';
 import type { RicePrice } from '@/lib/ricePricing';
 import type { TestingActionResult } from '@/components/admin/testing/TestingView';
+import { TESTING_SESSION_KEY } from '@/lib/adminSession';
+import {
+  KIOSK_IDLE_TIMEOUT_MS,
+  clearKioskSession,
+  createKioskSessionId,
+  markKioskActivity,
+  resolveKioskSessionId,
+} from '@/lib/kioskSession';
 import { useRouter } from 'next/navigation';
 import { useInactivityTimer } from '@/hooks/useInactivityTimer';
 
@@ -60,13 +69,6 @@ interface StatusData extends HardwareStatus {
 interface KioskInterfaceProps {
   testingMode?: boolean;
   testingResult?: TestingActionResult | null;
-}
-
-function createSessionId() {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
-    return crypto.randomUUID();
-  }
-  return `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function mergeDeposit(items: DepositItem[], deposit: DepositItem) {
@@ -113,22 +115,28 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
   const [intakeOpen, setIntakeOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [successHeading, setSuccessHeading] = useState('Confirmed');
   const [endSessionOpen, setEndSessionOpen] = useState(false);
   const lastDepositEventRef = useRef<string | null>(null);
   const ledgerSignatureRef = useRef('');
   const router = useRouter();
   const activePrice = ricePricing.find((price) => price.is_active) ?? ricePricing[0];
   const endSession = useCallback(() => {
-    window.sessionStorage.removeItem(testingMode ? 'admin_test_session_id' : 'kiosk_session_id');
+    if (testingMode) {
+      window.sessionStorage.removeItem(TESTING_SESSION_KEY);
+    } else {
+      clearKioskSession();
+    }
     router.push('/');
   }, [router, testingMode]);
 
   const closeIntake = useCallback(() => setIntakeOpen(false), []);
 
   useInactivityTimer({
-    enabled: Boolean(sessionId) && !isLoading,
-    timeoutMs: 2 * 60 * 1000,
+    enabled: Boolean(sessionId) && !isLoading && !testingMode,
+    timeoutMs: KIOSK_IDLE_TIMEOUT_MS,
     onTimeout: endSession,
+    onActivity: markKioskActivity,
   });
 
   const loadStatus = useCallback(async () => {
@@ -147,11 +155,12 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
   useEffect(() => {
     void (async () => {
       try {
-        const sessionKey = testingMode ? 'admin_test_session_id' : 'kiosk_session_id';
-        let id = window.sessionStorage.getItem(sessionKey);
-        if (!id) {
-          id = createSessionId();
-          window.sessionStorage.setItem(sessionKey, id);
+        let id: string;
+        if (testingMode) {
+          id = window.sessionStorage.getItem(TESTING_SESSION_KEY) ?? createKioskSessionId();
+          window.sessionStorage.setItem(TESTING_SESSION_KEY, id);
+        } else {
+          id = resolveKioskSessionId();
         }
 
         const session = await api<SessionSync>(`/api/kiosk/session/${id}`, {
@@ -235,6 +244,7 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
             );
           }
 
+          setSuccessHeading('Confirmed');
           setSuccessMessage(`+${deposit.points} pts — ${deposit.label}`);
           window.dispatchEvent(new CustomEvent('kiosk:deposit', { detail: deposit }));
         }
@@ -256,7 +266,10 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
 
   useEffect(() => {
     if (!successMessage) return;
-    const timer = window.setTimeout(() => setSuccessMessage(null), 6000);
+    const timer = window.setTimeout(() => {
+      setSuccessMessage(null);
+      setSuccessHeading('Confirmed');
+    }, 6000);
     return () => window.clearTimeout(timer);
   }, [successMessage]);
 
@@ -311,6 +324,7 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
 
   function handlePointsLoaded(credited: number, points: number) {
     setSessionPoints(points);
+    setSuccessHeading('Confirmed');
     setSuccessMessage(`Loaded ${credited} points into this session.`);
   }
 
@@ -320,9 +334,24 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
 
     if (isActuatorFailure(result)) {
       setSuccessMessage(null);
+      setSuccessHeading('Confirmed');
       return;
     }
 
+    const outcome = resolveActuatorOutcome(result);
+    if (outcome === 'simulated') {
+      setSuccessHeading('Simulated');
+      setSuccessMessage(`${result.message} No physical hardware ran.`);
+      return;
+    }
+
+    if (outcome === 'queued') {
+      setSuccessHeading('Queued');
+      setSuccessMessage(`${result.message} Awaiting the ESP32 to dispense.`);
+      return;
+    }
+
+    setSuccessHeading('Confirmed');
     setSuccessMessage(result.message);
   }
 
@@ -454,7 +483,7 @@ export default function KioskInterface({ testingMode = false, testingResult }: K
           className="fixed left-4 right-4 top-24 z-40 max-w-sm border-l-4 border-intake bg-ink px-5 py-4 text-white shadow-lg sm:left-auto sm:right-6"
         >
           <p className="font-data text-[10px] uppercase tracking-[0.2em] text-white/60">
-            Confirmed
+            {successHeading}
           </p>
           <p className="mt-1 font-display text-sm font-semibold leading-snug">
             {successMessage}

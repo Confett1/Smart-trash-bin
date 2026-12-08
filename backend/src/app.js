@@ -11,8 +11,11 @@ const qrRouter      = require('./routes/qr');
 const sessionRouter = require('./routes/session');
 const statusRouter  = require('./routes/status');
 const adminRouter   = require('./routes/admin');
+const kioskRouter   = require('./routes/kiosk');
+const iotRouter     = require('./routes/iot');
 const { errorHandler } = require('./middleware/errorHandler');
 const { privilegeContext } = require('./middleware/privilegeContext');
+const { ensureInitialized } = require('./services/initialization');
 
 const app = express();
 
@@ -43,7 +46,9 @@ app.use(
     },
   }),
 );
-app.use(express.json());
+// JSON bodies are small now that the scanner posts results, not frames. Keep a
+// larger limit only when the legacy in-process classifier is explicitly enabled.
+app.use(express.json({ limit: config.visionEnabled ? '8mb' : '1mb' }));
 
 // ── Request logging (dev only) ────────────────────────────────────────────────
 if (config.nodeEnv !== 'production') {
@@ -53,12 +58,31 @@ if (config.nodeEnv !== 'production') {
 // ── Privilege routing (live MySQL vs. admin testing SQLite) ───────────────────
 app.use('/api', privilegeContext);
 
+// ── Lazy startup initialization ──────────────────────────────────────────────
+// Serverless functions have no long-lived startup hook, so seed the admin user
+// on the first request instead. The promise is cached per instance. A seed
+// failure (e.g. a transient DB outage) must not take down liveness or status
+// reads, so it is logged and retried on the next request instead.
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureInitialized();
+  } catch (error) {
+    console.warn(
+      '[init] Startup initialization failed; continuing without admin seed:',
+      error.message,
+    );
+  }
+  next();
+});
+
 // ── Routes ────────────────────────────────────────────────────────────────────
 app.use('/api/deposit', depositRouter);
 app.use('/api/qr',      qrRouter);
 app.use('/api/session', sessionRouter);
 app.use('/api/status',  statusRouter);
 app.use('/api/admin',   adminRouter);
+app.use('/api/kiosk',   kioskRouter);
+app.use('/api/iot',     iotRouter);
 
 // ── 404 fallthrough ───────────────────────────────────────────────────────────
 app.use((req, res) => {

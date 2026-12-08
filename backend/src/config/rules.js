@@ -6,12 +6,11 @@
  * Each entry will later be verified against the MySQL accepted_materials table.
  */
 const ACCEPTED_MATERIALS = {
-  plastic_bottle:  { label: 'Plastic Bottle',  points: 5  },
-  plastic_waste:   { label: 'Plastic Waste',   points: 3  },
-  glass_bottle:    { label: 'Glass Bottle',    points: 8  },
-  glass:           { label: 'Glass',           points:  6  },
-  can:             { label: 'Aluminum Can',    points: 7  },
-  cardboard:       { label: 'Cardboard',       points: 4  },
+  plastic_bottle:   { label: 'Plastic Bottle',   points: 5 },
+  plastic_wrappers: { label: 'Plastic Wrappers', points: 2 },
+  paper_materials:  { label: 'Paper Materials',  points: 2 },
+  can:              { label: 'Aluminum Can',     points: 7 },
+  cardboard:        { label: 'Cardboard',        points: 4 },
 };
 
 /** Minimum ML confidence score required to accept a detection. */

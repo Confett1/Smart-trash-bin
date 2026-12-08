@@ -23,6 +23,10 @@ async function saveDeposit(record, sessionId = null) {
   return backend().saveDeposit(record, sessionId);
 }
 
+async function recordAcceptedDeposit(record) {
+  return backend().recordAcceptedDeposit(record);
+}
+
 async function getDeposit(eventId) {
   return backend().getDeposit(eventId);
 }
@@ -49,6 +53,18 @@ async function ensureSession(sessionId) {
 
 async function getSession(sessionId) {
   return backend().getSession(sessionId);
+}
+
+async function getActiveKioskSession() {
+  return backend().getActiveKioskSession();
+}
+
+async function getLastDepositForSession(sessionId) {
+  return backend().getLastDepositForSession(sessionId);
+}
+
+async function getSessionLedger(sessionId) {
+  return backend().getSessionLedger(sessionId);
 }
 
 async function addSessionPoints(sessionId, points) {
@@ -79,9 +95,19 @@ async function resetRiceInventory() {
   return backend().resetRiceInventory();
 }
 
+/**
+ * Wipe the isolated SQLite sandbox. Never touches live MySQL, even if called in
+ * a non-testing context.
+ */
+async function resetSandbox() {
+  return testingStore.resetSandbox();
+}
+
 module.exports = {
+  resetSandbox,
   depositExists,
   saveDeposit,
+  recordAcceptedDeposit,
   getDeposit,
   saveQr,
   getQrById,
@@ -89,6 +115,9 @@ module.exports = {
   scanQrToSession,
   ensureSession,
   getSession,
+  getActiveKioskSession,
+  getLastDepositForSession,
+  getSessionLedger,
   addSessionPoints,
   withdrawSessionPoints,
   deductSessionPoints,

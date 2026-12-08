@@ -22,13 +22,14 @@ const {
   updateRicePricing,
 } = require('../services/pricingService');
 const { generateReport, getReportAuditLog } = require('../services/reportService');
+const { checkEsp32 } = require('../services/esp32Diagnostics');
 const {
   getRiceInventory,
   addRiceInventory,
   resetRiceInventory,
+  resetSandbox,
   ensureSession,
   addSessionPoints,
-  withdrawSessionPoints,
   saveDeposit,
 } = require('../services/store');
 
@@ -121,7 +122,11 @@ router.put('/materials', authenticateAdmin, async (req, res) => {
   }
 
   try {
-    const acceptedMaterials = await updateMaterialPoints(code, points);
+    const materials = await updateMaterialPoints(code, points);
+    const acceptedMaterials = Object.entries(materials).map(([materialCode, material]) => ({
+      code: materialCode,
+      ...material,
+    }));
     return successResponse(res, { acceptedMaterials });
   } catch (error) {
     return errorResponse(
@@ -286,17 +291,28 @@ router.post(
       return errorResponse(res, 422, 'INVALID_SESSION', 'session_id is not valid.');
     }
 
-    await ensureSession(session_id);
-    await withdrawSessionPoints(session_id);
+    const sandbox = await resetSandbox();
     const session = await ensureSession(session_id);
-    const riceInventory = await resetRiceInventory();
 
     return successResponse(res, {
       testing: true,
       session: sessionPayload(session),
-      rice_inventory: riceInventory,
+      rice_inventory: sandbox.rice_inventory,
     });
   },
 );
+
+/**
+ * GET /api/admin/hardware/esp32-check
+ *
+ * Probes the ESP32 subserver over the LAN and reports live reachability. The
+ * target is ESP32_URL when set, otherwise the source IP of the latest
+ * heartbeat. Always returns 200 with a `reachable` flag so the operator UI can
+ * render the diagnostic details.
+ */
+router.get('/hardware/esp32-check', authenticateAdmin, async (req, res) => {
+  const result = await checkEsp32();
+  return successResponse(res, result);
+});
 
 module.exports = router;
